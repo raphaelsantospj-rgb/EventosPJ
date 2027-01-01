@@ -507,6 +507,23 @@
   .modal-foot{padding:14px 18px;border-top:1px solid var(--border);display:flex;gap:9px;justify-content:flex-end;flex-wrap:wrap}
   .modal-foot .btn{flex:1;min-width:120px;justify-content:center}
 
+  .saldo-atual-box{
+    background:var(--surface-2);border:1px solid var(--border);border-radius:12px;
+    padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;
+  }
+  .saldo-atual-box .sa-lbl{
+    font-size:11px;text-transform:uppercase;letter-spacing:.5px;font-weight:800;color:var(--text-2);
+  }
+  .saldo-atual-box .sa-val{
+    font-size:22px;font-weight:800;letter-spacing:-.5px;
+  }
+  .saldo-atual-box .sa-val.pos{ color:var(--green); }
+  .saldo-atual-box .sa-val.neg{ color:var(--red); }
+  .saldo-diff-info{
+    font-size:12px;color:var(--muted);padding:0 4px;
+  }
+  .saldo-diff-info b{ color:var(--text-2); }
+
   .muted{color:var(--muted)}
   .flex{display:flex;align-items:center;gap:8px}
   .grow{flex:1}
@@ -866,6 +883,10 @@ function hojeISO(){
   const h = new Date();
   return `${h.getFullYear()}-${String(h.getMonth()+1).padStart(2,"0")}-${String(h.getDate()).padStart(2,"0")}`;
 }
+// 🔽 Helper: retorna true se a saída é um "Ajuste de estoque"
+function isAjusteEstoque(s){
+  return ((s && s.descricao) || "").trim().toLowerCase() === "ajuste de estoque";
+}
 
 function toast(msg, type="success"){
   const box = document.getElementById("toasts");
@@ -1124,9 +1145,7 @@ async function salvarProduto(p){
 }
 
 /* =====================================================================
-   GARANTIR PRODUTO NOVO (auto-cadastro)
-   Se o código já existe → retorna o nome que está no banco
-   Se não existe → cria o produto com o nome digitado
+   GARANTIR PRODUTO NOVO
    ===================================================================== */
 async function garantirProduto(codigo, itemDigitado){
   if(state.products[codigo]) return state.products[codigo].item;
@@ -1139,7 +1158,7 @@ async function garantirProduto(codigo, itemDigitado){
 }
 
 /* =====================================================================
-   CÁLCULO DE SALDO (com lavagem)
+   CÁLCULO DE SALDO
    ===================================================================== */
 function saidaEstaRetornada(s){
   if(!s) return false;
@@ -1306,7 +1325,7 @@ async function removeFoto(codigo){
    ===================================================================== */
 function imprimirEvento(nomeEvento){
   const itens = state.saidas
-    .filter(s => !saidaEstaRetornada(s) && (s.descricao||"").trim() === nomeEvento);
+    .filter(s => !saidaEstaRetornada(s) && !isAjusteEstoque(s) && (s.descricao||"").trim() === nomeEvento);
   if(!itens.length){ toast("Nenhum item neste evento","warn"); return; }
   imprimirLista({ titulo: nomeEvento, itens, tipo: "Evento" });
 }
@@ -1407,7 +1426,9 @@ function render(){
 
   const pend = state.retorno.filter(r=>r.status==="Pendente").length;
   document.getElementById("badge-retorno").textContent = pend;
-  document.getElementById("badge-saidas").textContent = state.saidas.filter(s=>!saidaEstaRetornada(s)).length;
+  // 🔽 Badge de saídas: não conta saídas de ajuste
+  document.getElementById("badge-saidas").textContent =
+    state.saidas.filter(s=>!saidaEstaRetornada(s) && !isAjusteEstoque(s)).length;
   document.getElementById("badge-req").textContent = state.requisicoes.filter(r=>r.status==="Pendente").length;
 
   const content = document.getElementById("content");
@@ -1450,7 +1471,6 @@ function ligarAutoCompleteCodigo(root, codId, itemId, hintId, badgeId){
     }
     const p = state.products[c];
     if(!p){
-      // CÓDIGO NOVO → libera o campo Item para digitar o nome
       if(itemInput){
         itemInput.readOnly = false;
         itemInput.style.background = "";
@@ -1463,7 +1483,6 @@ function ligarAutoCompleteCodigo(root, codId, itemId, hintId, badgeId){
       codInput.classList.remove("invalid");
       return;
     }
-    // CÓDIGO EXISTENTE → preenche e trava (comportamento antigo)
     codInput.classList.remove("invalid");
     if(itemInput){
       itemInput.readOnly = true;
@@ -1481,6 +1500,152 @@ function ligarAutoCompleteCodigo(root, codId, itemId, hintId, badgeId){
   }
   codInput.oninput = upd;
   return upd;
+}
+
+/* =====================================================================
+   AJUSTAR SALDO
+   ===================================================================== */
+async function ajustarSaldo(codigo){
+  const p = state.products[codigo] || {codigo, item:"(não cadastrado)"};
+  const saldoAtual = getSaldo(codigo);
+  const nome = p.item || "(sem nome)";
+
+  return new Promise((resolve)=>{
+    const ov = document.getElementById("modal-overlay");
+    const title = document.getElementById("modal-title");
+    const body = document.getElementById("modal-body");
+    const okBtn = document.getElementById("modal-ok");
+    const cancelBtn = document.getElementById("modal-cancel");
+
+    title.textContent = `Ajustar saldo — ${codigo}`;
+    okBtn.textContent = "Ajustar";
+    cancelBtn.textContent = "Cancelar";
+
+    body.innerHTML = `
+      <div style="font-size:13px;color:var(--text-2);line-height:1.5">
+        <b>${esc(nome)}</b><br>
+        Informe o saldo <b>correto</b> (o que você contou no estoque físico).
+        O sistema vai criar automaticamente uma entrada (se aumentar) ou uma saída
+        (se diminuir) para fazer o saldo bater.
+      </div>
+      <div class="saldo-atual-box">
+        <span class="sa-lbl">Saldo atual</span>
+        <span class="sa-val ${saldoAtual>=0?'pos':'neg'}">${fmtNum(saldoAtual)}</span>
+      </div>
+      <div class="field">
+        <label>Novo saldo desejado *</label>
+        <input type="number" id="ajuste-novo" value="${saldoAtual}" inputmode="numeric" />
+      </div>
+      <div class="saldo-diff-info" id="ajuste-diff">—</div>
+    `;
+
+    const input = body.querySelector("#ajuste-novo");
+    const diffEl = body.querySelector("#ajuste-diff");
+    setTimeout(()=>{ input.focus(); input.select(); }, 80);
+
+    function atualizarDiff(){
+      const novo = Number(input.value);
+      if(isNaN(novo) || input.value === ""){
+        diffEl.innerHTML = "—";
+        return;
+      }
+      const diff = novo - saldoAtual;
+      if(diff === 0){
+        diffEl.innerHTML = `Sem diferença — nada será feito.`;
+      } else if(diff > 0){
+        diffEl.innerHTML = `Vai criar uma <b>entrada de ajuste</b> de <b>${fmtNum(diff)}</b> unidade(s) (observação "Ajuste manual de saldo").`;
+      } else {
+        diffEl.innerHTML = `Vai criar uma <b>saída de ajuste</b> de <b>${fmtNum(Math.abs(diff))}</b> unidade(s) (evento "Ajuste de estoque").`;
+      }
+    }
+    input.oninput = atualizarDiff;
+    atualizarDiff();
+
+    const fechar = (r)=>{
+      ov.classList.remove("open");
+      document.removeEventListener("keydown", onKey);
+      resolve(r);
+    };
+
+    const confirmar = async ()=>{
+      const novo = Number(input.value);
+      if(input.value === "" || isNaN(novo)){
+        toast("Informe um número válido","error");
+        input.classList.add("invalid");
+        input.focus();
+        return;
+      }
+      const diff = novo - saldoAtual;
+      if(diff === 0){
+        toast("Saldo já está correto — nada a fazer","warn");
+        fechar(null);
+        return;
+      }
+      if(diff < 0 && Math.abs(diff) > saldoAtual && saldoAtual >= 0){
+        const ok = await confirmarModal("Saldo ficará negativo", `O novo saldo (${fmtNum(novo)}) é menor que zero. Isso vai deixar o produto com saldo negativo de ${fmtNum(Math.abs(novo))}. Confirmar mesmo assim?`);
+        if(!ok) return;
+      }
+      fechar({ novo, diff });
+    };
+
+    const onKey = (e)=>{
+      if(e.key === "Escape"){ fechar(null); }
+      if(e.key === "Enter"){ e.preventDefault(); confirmar(); }
+    };
+    document.addEventListener("keydown", onKey);
+
+    okBtn.onclick = confirmar;
+    cancelBtn.onclick = ()=> fechar(null);
+    document.getElementById("modal-close").onclick = ()=> fechar(null);
+    ov.onclick = (e)=>{ if(e.target === ov) fechar(null); };
+
+    ov.classList.add("open");
+  }).then(async (result)=>{
+    if(!result) return;
+    const { novo, diff } = result;
+    try{
+      if(diff > 0){
+        const { data, error } = await supa.from("entradas").insert([{
+          codigo,
+          item: nome,
+          data: hojeISO(),
+          qtd: diff,
+          obs: "Ajuste manual de saldo"
+        }]).select().single();
+        if(error) throw error;
+        state.entradas.unshift(data);
+        toast(`Ajuste registrado: +${fmtNum(diff)} un. em ${codigo} (${nome}) — nova entrada criada`,"success");
+      } else {
+        const qtdSaida = Math.abs(diff);
+        const { data: novaSai, error: e1 } = await supa.from("saidas").insert([{
+          codigo,
+          item: nome,
+          data: hojeISO(),
+          descricao: "Ajuste de estoque",
+          qtd: qtdSaida,
+          retorno: false
+        }]).select().single();
+        if(e1) throw e1;
+        const { data: novoRet, error: e2 } = await supa.from("retorno").insert([{
+          saida_id: novaSai.id,
+          codigo,
+          item: nome,
+          data: hojeISO(),
+          descricao: "Ajuste de estoque",
+          qtd: qtdSaida,
+          status: "Pendente"
+        }]).select().single();
+        if(e2) throw e2;
+        state.saidas.unshift(novaSai);
+        if(novoRet) state.retorno.unshift(novoRet);
+        toast(`Ajuste registrado: −${fmtNum(qtdSaida)} un. em ${codigo} (${nome}) — nova saída criada`,"success");
+      }
+      render();
+    }catch(err){
+      console.error(err);
+      toast("Erro ao ajustar saldo: "+err.message,"error");
+    }
+  });
 }
 
 /* =====================================================================
@@ -1842,10 +2007,12 @@ async function removeRequisicao(id){
 /* =====================================================================
    ITENS EM EVENTO / LAVAGEM
    ===================================================================== */
+// 🔽 MODIFICADA: ignora saídas de "Ajuste de estoque"
 function getItensEmEvento(){
   const grupos = {};
   state.saidas.forEach(s=>{
     if(saidaEstaRetornada(s)) return;
+    if(isAjusteEstoque(s)) return; // não é evento
     const ev = (s.descricao||"Sem evento").trim() || "Sem evento";
     if(!grupos[ev]) grupos[ev] = [];
     grupos[ev].push({ saidaId: s.id, codigo: s.codigo, item: s.item, qtd: Number(s.qtd)||0, data: s.data });
@@ -2150,7 +2317,7 @@ function renderTabelaEstoque(rows){
       <th style="width:170px">Evento</th>
       <th style="width:80px" class="num">Qtd</th>
       <th style="width:60px;text-align:center">Saída</th>
-      <th style="width:140px">Ações</th>
+      <th style="width:210px">Ações</th>
     </tr></thead>
     <tbody>
       ${slice.map(item=>{
@@ -2177,6 +2344,7 @@ function renderTabelaEstoque(rows){
           <td data-label="Saída" style="text-align:center"><input type="checkbox" class="chk" data-cod="${esc(r.codigo)}" title="Registrar saída" /></td>
           <td style="white-space:nowrap">
             <button class="btn sm ghost" onclick="abrirFotoParaCodigo('${esc(r.codigo)}')" title="${r.foto?'Trocar foto':'Adicionar foto'}" style="margin-right:4px">📷${r.foto?'🔄':''}</button>
+            <button class="btn sm ghost" onclick="ajustarSaldo('${esc(r.codigo)}')" title="Ajustar saldo" style="margin-right:4px">🎚️ Ajustar</button>
             <button class="btn sm ghost" data-detail="${esc(r.codigo)}">Detalhes</button>
           </td>
         </tr>`;
@@ -2442,8 +2610,9 @@ async function removerEntrada(id){
 function renderSaidas(root){
   const sel = state.selSaidas;
   const rows = [...state.saidas].sort((a,b)=> String(b.data||"").localeCompare(String(a.data||"")));
-  const ativas = rows.filter(s=>!saidaEstaRetornada(s));
-  const eventos = [...new Set(state.saidas.map(s=>s.descricao).filter(Boolean))].sort();
+  // 🔽 Em evento = não retornadas e não ajuste de estoque
+  const ativas = rows.filter(s=>!saidaEstaRetornada(s) && !isAjusteEstoque(s));
+  const eventos = [...new Set(state.saidas.map(s=>s.descricao).filter(Boolean))].filter(e=>e.trim().toLowerCase() !== "ajuste de estoque").sort();
 
   root.innerHTML = `
   <div class="page">
@@ -2557,7 +2726,7 @@ function renderSaidas(root){
   function renderTabelaSaidas(f){
     const box = document.getElementById("tbl-sai");
     let list = rows;
-    if(f === "ativa") list = rows.filter(s=>!saidaEstaRetornada(s));
+    if(f === "ativa") list = rows.filter(s=>!saidaEstaRetornada(s) && !isAjusteEstoque(s));
     else if(f === "retornada") list = rows.filter(s=>saidaEstaRetornada(s));
 
     if(!list.length){
@@ -2581,16 +2750,17 @@ function renderSaidas(root){
       <tbody>
         ${list.map(s=>{
           const ret = saidaEstaRetornada(s);
+          const ajuste = isAjusteEstoque(s);
           return `<tr data-id="${esc(s.id)}">
-            <td><input type="checkbox" class="bulk-chk chk-sai" data-id="${esc(s.id)}" ${sel.has(s.id) ? "checked" : ""} ${ret ? "disabled title='Já retornada'" : ""} /></td>
+            <td><input type="checkbox" class="bulk-chk chk-sai" data-id="${esc(s.id)}" ${sel.has(s.id) ? "checked" : ""} ${(ret || ajuste) ? "disabled title='"+(ajuste?"Ajuste de estoque":"Já retornada")+"'" : ""} /></td>
             <td data-label="Data">${fmtDate(s.data)}</td>
             <td data-label="Código"><span class="code-cell">${esc(s.codigo)}</span></td>
             <td data-label="Item"><div class="item-cell" title="${esc(s.item||"")}">${esc(s.item||"")}</div></td>
             <td class="num" data-label="Qtd"><b>${fmtNum(s.qtd)}</b></td>
-            <td data-label="Evento">${esc(s.descricao||"—")}</td>
-            <td data-label="Status">${ret ? `<span class="badge green">✅ Retornado</span>` : `<span class="badge amber">🎪 Em evento</span>`}</td>
+            <td data-label="Evento">${ajuste ? `<span class="badge brand">🎚️ Ajuste</span>` : esc(s.descricao||"—")}</td>
+            <td data-label="Status">${ret ? `<span class="badge green">✅ Retornado</span>` : (ajuste ? `<span class="badge brand">🎚️ Ajuste</span>` : `<span class="badge amber">🎪 Em evento</span>`)}</td>
             <td style="white-space:nowrap">
-              ${ret ? "" : `<button class="btn sm primary" onclick="marcarRetornoEvento('${esc(s.id)}')" title="Marcar retorno">↩️</button>`}
+              ${(ret || ajuste) ? "" : `<button class="btn sm primary" onclick="marcarRetornoEvento('${esc(s.id)}')" title="Marcar retorno">↩️</button>`}
               <button class="btn sm ghost" onclick="editarSaida('${esc(s.id)}')" title="Editar">✏️</button>
               <button class="btn sm ghost" onclick="removerSaida('${esc(s.id)}')" title="Remover">🗑</button>
             </td>
@@ -2611,7 +2781,7 @@ function renderSaidas(root){
     const chkAll = box.querySelector("#chk-all-sai");
     if(chkAll){
       chkAll.onchange = ()=>{
-        const ids = list.filter(s=>!saidaEstaRetornada(s)).map(s=>s.id);
+        const ids = list.filter(s=>!saidaEstaRetornada(s) && !isAjusteEstoque(s)).map(s=>s.id);
         if(chkAll.checked) ids.forEach(id=>sel.add(id));
         else ids.forEach(id=>sel.delete(id));
         box.querySelectorAll(".chk-sai").forEach(c=>{ if(!c.disabled) c.checked = chkAll.checked; });
@@ -2626,7 +2796,7 @@ function renderSaidas(root){
   function updateChkAll(list){
     const chkAll = document.getElementById("chk-all-sai");
     if(!chkAll) return;
-    const eleg = list.filter(s=>!saidaEstaRetornada(s));
+    const eleg = list.filter(s=>!saidaEstaRetornada(s) && !isAjusteEstoque(s));
     if(!eleg.length){ chkAll.checked = false; chkAll.disabled = true; return; }
     chkAll.disabled = false;
     chkAll.checked = eleg.every(s=>sel.has(s.id));
@@ -2636,7 +2806,7 @@ function renderSaidas(root){
   function renderBulkSaidas(list){
     const bar = document.getElementById("bulk-sai");
     if(!bar) return;
-    const selecionados = list.filter(s=>sel.has(s.id));
+    const selecionados = list.filter(s=>sel.has(s.id) && !isAjusteEstoque(s));
     if(!selecionados.length){ bar.innerHTML = ""; return; }
     const totalQtd = selecionados.reduce((s,x)=>s+(Number(x.qtd)||0),0);
     bar.innerHTML = `
@@ -2804,13 +2974,14 @@ function renderRetorno(root){
       <tbody>
         ${list.map(r=>{
           const isPend = r.status === "Pendente";
+          const ajuste = isAjusteEstoque(r);
           return `<tr data-id="${esc(r.id)}">
             <td><input type="checkbox" class="bulk-chk chk-ret" data-id="${esc(r.id)}" ${sel.has(r.id) ? "checked" : ""} ${!isPend ? "disabled title='Já concluído'" : ""} /></td>
             <td data-label="Data">${fmtDate(r.data)}</td>
             <td data-label="Código"><span class="code-cell">${esc(r.codigo)}</span></td>
             <td data-label="Item"><div class="item-cell" title="${esc(r.item||"")}">${esc(r.item||"")}</div></td>
             <td class="num" data-label="Qtd"><b>${fmtNum(r.qtd)}</b></td>
-            <td data-label="Evento">${esc(r.descricao||"—")}</td>
+            <td data-label="Evento">${ajuste ? `<span class="badge brand">🎚️ Ajuste</span>` : esc(r.descricao||"—")}</td>
             <td data-label="Status">${isPend ? `<span class="badge amber">⏳ Pendente</span>` : `<span class="badge green">✅ Concluído</span>`}</td>
             <td style="white-space:nowrap">
               ${isPend ? `<button class="btn sm primary" onclick="concluirRetorno('${esc(r.id)}')">✅ Concluir</button>` : ""}
